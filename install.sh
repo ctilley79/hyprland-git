@@ -29,7 +29,7 @@
 #
 # Dependencies are read from each repo's CMakeLists.txt / meson.build after
 # pulling, so the build order follows upstream when a repo adds or drops a
-# dependency. As of 2026-11 upstream (github.com/hyprwm), the graph is:
+# dependency. As of 2026-12 upstream (github.com/hyprwm), the graph is:
 #
 #   hyprutils, hyprwayland-scanner, hyprland-protocols   (no ecosystem deps)
 #   hyprlang            <- hyprutils
@@ -38,11 +38,13 @@
 #   hyprcursor          <- hyprlang
 #   aquamarine          <- hyprutils hyprwayland-scanner
 #   hyprtoolkit         <- aquamarine hyprgraphics hyprlang hyprutils hyprwayland-scanner
+#   hyprtoolkit-lua     <- hyprtoolkit                   (needs Lua 5.5, CMake >= 4.3)
 #   hyprland-qt-support <- hyprlang
 #   hyprqt6engine       <- hyprlang hyprutils
 #   hyprland-guiutils   <- hyprlang hyprtoolkit hyprutils
-#   Hyprland            <- aquamarine hyprcursor hyprgraphics hyprland-protocols hyprutils
-#                          hyprwayland-scanner hyprwire     (no longer uses hyprlang)
+#   Hyprland            <- aquamarine hyprcursor hyprgraphics hyprland-protocols hyprtoolkit
+#                          hyprtoolkit-lua hyprutils hyprwayland-scanner hyprwire
+#                                                          (no longer uses hyprlang)
 #   xdg-desktop-portal-hyprland <- hyprland-protocols hyprlang hyprtoolkit hyprutils hyprwayland-scanner
 #   hyprlock            <- hyprgraphics hyprlang hyprutils hyprwayland-scanner
 #   hypridle, hyprsunset <- hyprland-protocols hyprlang hyprutils hyprwayland-scanner
@@ -96,6 +98,7 @@ REPOS=(
   hyprcursor
   aquamarine
   hyprtoolkit
+  hyprtoolkit-lua
   hyprland-qt-support
   hyprqt6engine
   hyprland-guiutils
@@ -136,6 +139,7 @@ declare -A PROVIDES=(
   [hyprcursor]="hyprcursor"
   [aquamarine]="aquamarine"
   [hyprtoolkit]="hyprtoolkit"
+  [hyprtoolkit-lua]="hyprtoolkit-lua"
   [hyprwayland-scanner]="hyprwayland-scanner"
   [hyprland-protocols]="hyprland-protocols"
   [hyprland-qt-support]="hyprland-qt-support"
@@ -833,6 +837,24 @@ if [ ${#rebuild_only[@]} -gt 0 ]; then
   else
     selected=("${rebuild_only[@]}")
   fi
+  # A dependency this script has never installed (e.g. one upstream just
+  # added, like hyprtoolkit-lua for Hyprland) must be cloned and built first,
+  # or the requested repos fail to configure.
+  while :; do
+    added=false
+    for r in "${selected[@]}"; do
+      for d in ${DEPS[$r]:-}; do
+        [[ " ${selected[*]} " == *" $d "* ]] && continue
+        [ -f "$STAMP_DIR/$d" ] && continue
+        echo "Adding $d: $r depends on it and it isn't installed yet"
+        sync_repo "$d"
+        selected+=("$d")
+        added=true
+      done
+    done
+    [ "$added" = true ] || break
+    scan_all_deps
+  done
 else
   selected=("${REPOS[@]}")
   if [ "$rebuild_all" = true ]; then
