@@ -62,6 +62,14 @@
 # copies of our files under /usr/local that would shadow the /usr ones. Files
 # owned by a pacman package are never touched, and a shared library is never
 # removed while any program on the system (ours or not) still links against it.
+#
+# Local patches
+# -------------
+# patches/<repo>/*.patch are local fixes (git diff format, applied in name
+# order). They are taken off before every pull, so upstream always wins, and
+# put back afterwards only if they still apply cleanly. Once upstream touches
+# the patched code (usually by fixing it), the patch is skipped with a note
+# saying it can be deleted.
 
 set -euo pipefail
 shopt -s nullglob
@@ -80,6 +88,8 @@ ENABLE_LTO=false
 
 # Bump to force every repo to rebuild once (e.g. after changing how builds work).
 CONFIG_VERSION=1
+
+PATCH_DIR="$PWD/patches"
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/hyprland-git"
 MANIFEST_DIR="$STATE_DIR/manifests"
@@ -348,12 +358,46 @@ print_graph() {
 # -----------------------------------------------------------------------------
 # Git
 # -----------------------------------------------------------------------------
+# Files a patch changes, one per line.
+patch_targets() { git apply --numstat "$1" | cut -f3; }
+
+# Takes our patches off <repo>, newest first. A patch is only reverted when its
+# files differ from HEAD, so an identical fix that upstream made is left alone.
+unapply_patches() {
+  local r=$1 i p files=() patches=("$PATCH_DIR/$1"/*.patch)
+  for (( i = ${#patches[@]} - 1; i >= 0; i-- )); do
+    p=${patches[i]}
+    mapfile -t files < <(patch_targets "$p")
+    if ! git -C "$r" diff --quiet HEAD -- "${files[@]}" \
+       && git -C "$r" apply --reverse --check "$p" 2>/dev/null; then
+      git -C "$r" apply --reverse "$p"
+    fi
+  done
+}
+
+# Puts our patches back on <repo> where they still apply cleanly.
+apply_patches() {
+  local r=$1 p name
+  for p in "$PATCH_DIR/$r"/*.patch; do
+    name=${p#"$PATCH_DIR/"}
+    if git -C "$r" apply --check "$p" 2>/dev/null; then
+      git -C "$r" apply "$p"
+      echo "  $r: applied local patch $name"
+    elif git -C "$r" apply --reverse --check "$p" 2>/dev/null; then
+      echo "  $r: upstream already has patches/$name; delete it"
+    else
+      echo "  $r: skipped patches/$name: upstream changed that code. Delete it if upstream fixed the problem."
+    fi
+  done
+}
+
 sync_repo() {
   local r=$1
   if [ ! -d "$r/.git" ]; then
     echo "Cloning $r"
     if [ "$dry_run" = true ]; then return 0; fi
     git clone --recursive "$(repo_url "$r")" "$r"
+    apply_patches "$r"
     return 0
   fi
 
@@ -364,12 +408,14 @@ sync_repo() {
 
   local before after
   before=$(git -C "$r" rev-parse HEAD)
+  unapply_patches "$r"
   if ! git -C "$r" pull --ff-only --quiet 2>/dev/null; then
     # Local commits or changes: rebase them onto upstream.
     git -C "$r" pull --rebase --autostash --quiet \
       || die "git pull failed in $r. Fix the checkout and re-run."
   fi
   git -C "$r" submodule update --init --recursive --quiet || true
+  apply_patches "$r"
   after=$(git -C "$r" rev-parse HEAD)
   if [ "$before" != "$after" ]; then
     printf "  %-30s %s..%s\n" "$r" "${before:0:9}" "${after:0:9}"
